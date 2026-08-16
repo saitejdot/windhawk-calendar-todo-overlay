@@ -18,7 +18,9 @@ The mod does not open a normal application window and does not appear in the tas
 
 ## Preview
 
-_Add a screenshot or short GIF of the overlay running on the desktop. Recommended filename: `docs/preview.png`._
+| Calendar overlay | Todo list panel |
+| :---: | :---: |
+| ![Calendar overlay](docs/preview-1.png) | ![Todo list panel](docs/preview-2.png) |
 
 ## Files
 
