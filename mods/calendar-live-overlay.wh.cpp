@@ -342,7 +342,9 @@ The mod does not open a normal application window and does not appear in the tas
 #include <wrl/client.h>
 #include <algorithm>
 #include <atomic>
+
 #include <functional>
+
 #include <string>
 #include <string_view>
 #include <vector>
@@ -361,6 +363,7 @@ using Microsoft::WRL::ComPtr;
 
 #define WM_APP_CLEANUP (WM_APP + 1)
 #define WM_APP_SETTINGS_CHANGED (WM_APP + 2)
+#define WM_APP_TODO_CHANGED (WM_APP + 3)
 #define OVERLAY_WINDOW_CLASS (L"DesktopOverlay_" WH_MOD_ID)
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -477,6 +480,17 @@ std::vector<CalendarColorRange> g_calendarDayNameRanges;
 
 // Last known wallpaper file time for change detection.
 FILETIME g_lastWallpaperTime = {};
+
+// ── Todo globals ──────────────────────────────────────────────────────────────
+// Cached formatted todo string (rebuilt only when the file changes).
+std::wstring g_cachedTodo;
+// Last observed modification time of todo.txt (zero = not yet read).
+FILETIME g_lastTodoFileTime = {};
+// True once we have loaded the file at least once.
+bool g_todoLoaded = false;
+// File-system watcher handles (set by StartTodoFileWatcher).
+HANDLE g_todoChangeHandle = INVALID_HANDLE_VALUE;
+HANDLE g_todoWaitHandle   = nullptr;
 
 // DirectX device objects (shared).
 ComPtr<ID3D11Device> g_d3dDevice;
@@ -1111,6 +1125,179 @@ PCWSTR GetCalendarFormatted() {
     StringCopyTruncated(calendarBuffer, ARRAYSIZE(calendarBuffer), out.c_str(), &truncated);
     calendarFormatIndex = g_formatIndex;
     return calendarBuffer;
+}
+
+////////////////////////////////////////////////////////////////////////////////
+// Todo list formatting
+
+// Returns the path to the todo file.  Change this one string to relocate it.
+// The path is intentionally simple so it can be wired to a Windhawk setting
+// in the future without touching any other code.
+std::wstring GetTodoFilePath() {
+    return L"C:\\Users\\bolli\\OneDrive\\Desktop\\todo.txt";
+}
+
+// Returns the current last-write FILETIME of the todo file, or {0,0} on error.
+FILETIME GetTodoFileTime() {
+    std::wstring path = GetTodoFilePath();
+    FILETIME ft = {};
+    HANDLE hFile = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ,
+                               nullptr, OPEN_EXISTING,
+                               FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (hFile != INVALID_HANDLE_VALUE) {
+        GetFileTime(hFile, nullptr, nullptr, &ft);
+        CloseHandle(hFile);
+    }
+    return ft;
+}
+
+// Returns true if the file's modification time has changed since we last read it.
+bool HasTodoFileChanged() {
+    if (!g_todoLoaded) {
+        return true;  // Force first load.
+    }
+    FILETIME ft = GetTodoFileTime();
+    return CompareFileTime(&ft, &g_lastTodoFileTime) != 0;
+}
+
+// Reads the raw UTF-8/ANSI contents of the todo file and returns them as a
+// wide string.  Returns an empty string on any error.
+std::wstring ReadTodoFile() {
+    std::wstring path = GetTodoFilePath();
+    HANDLE hFile = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                               nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (hFile == INVALID_HANDLE_VALUE) {
+        return {};
+    }
+
+    DWORD fileSize = GetFileSize(hFile, nullptr);
+    if (fileSize == 0 || fileSize == INVALID_FILE_SIZE) {
+        CloseHandle(hFile);
+        return {};
+    }
+
+    std::string narrow(fileSize, '\0');
+    DWORD bytesRead = 0;
+    if (!ReadFile(hFile, &narrow[0], fileSize, &bytesRead, nullptr) || bytesRead == 0) {
+        CloseHandle(hFile);
+        return {};
+    }
+    CloseHandle(hFile);
+    narrow.resize(bytesRead);
+
+    // Convert from narrow (ANSI / UTF-8) to wide.
+    int needed = MultiByteToWideChar(CP_UTF8, 0, narrow.c_str(),
+                                     static_cast<int>(narrow.size()),
+                                     nullptr, 0);
+    if (needed <= 0) {
+        // Try system code-page as fallback.
+        needed = MultiByteToWideChar(CP_ACP, 0, narrow.c_str(),
+                                     static_cast<int>(narrow.size()),
+                                     nullptr, 0);
+        if (needed <= 0) {
+            return {};
+        }
+        std::wstring wide(needed, L'\0');
+        MultiByteToWideChar(CP_ACP, 0, narrow.c_str(),
+                            static_cast<int>(narrow.size()),
+                            &wide[0], needed);
+        return wide;
+    }
+    std::wstring wide(needed, L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, narrow.c_str(),
+                        static_cast<int>(narrow.size()),
+                        &wide[0], needed);
+    return wide;
+}
+
+// Converts one line of todo syntax into its display form.
+//   "[ ] Task" → "☐ Task"
+//   "[x] Task" / "[X] Task" → "☑ Task"
+//   anything else → unchanged
+std::wstring ParseTodoLine(const std::wstring& line) {
+    if (line.size() >= 4) {
+        if (line[0] == L'[' && line[2] == L']' && line[3] == L' ') {
+            if (line[1] == L' ') {
+                // Unchecked: "[ ] ..."
+                return L"\u2610 " + line.substr(4);
+            }
+            if (line[1] == L'x' || line[1] == L'X') {
+                // Checked: "[x] ..." or "[X] ..."
+                return L"\u2611 " + line.substr(4);
+            }
+        }
+    }
+    return line;  // Pass through unchanged.
+}
+
+// Builds the complete formatted todo block.
+// Returns an empty string when the file does not exist or is empty.
+std::wstring GetTodoFormatted() {
+    std::wstring raw = ReadTodoFile();
+    if (raw.empty()) {
+        return {};
+    }
+
+    std::wstring result;
+    // Normalize line endings: drop bare \r.
+    std::wstring cleaned;
+    cleaned.reserve(raw.size());
+    for (wchar_t ch : raw) {
+        if (ch != L'\r') {
+            cleaned += ch;
+        }
+    }
+
+    // Split manually by \n without using std::wstringstream
+    size_t start = 0;
+    bool first = true;
+    while (start <= cleaned.size()) {
+        size_t end = cleaned.find(L'\n', start);
+        std::wstring line;
+        if (end == std::wstring::npos) {
+            line = cleaned.substr(start);
+            start = cleaned.size() + 1; // exit loop
+        } else {
+            line = cleaned.substr(start, end - start);
+            start = end + 1;
+        }
+
+        if (!first) {
+            result += L'\n';
+        }
+        first = false;
+        result += ParseTodoLine(line);
+    }
+    return result;
+}
+
+// Reloads and caches the todo text if the file has changed since last check.
+// Returns true if the cache was actually refreshed (file was different).
+// Should be called once per render cycle (cheap when the file is unchanged).
+bool ReloadTodoIfNeeded() {
+    if (!HasTodoFileChanged()) {
+        return false;
+    }
+    Wh_Log(L"Todo file changed – reloading");
+    g_lastTodoFileTime = GetTodoFileTime();
+    g_cachedTodo = GetTodoFormatted();
+    g_todoLoaded = true;
+    return true;
+}
+
+// Combines the calendar and the todo list into one displayable string.
+// The calendar block is always first so that the pre-computed color ranges
+// (which are character-offset based) remain valid.
+std::wstring GetDashboardFormatted() {
+    PCWSTR calText = GetCalendarFormatted();
+    std::wstring dashboard(calText ? calText : L"");
+
+    if (!g_cachedTodo.empty()) {
+        dashboard += L"\n\nToday's Tasks\n\n";
+        dashboard += g_cachedTodo;
+    }
+
+    return dashboard;
 }
 
 // Returns the length of the format token consumed, or 0 if not a recognized
@@ -1774,8 +1961,13 @@ bool ResizeSwapChain(UINT width, UINT height) {
 }
 
 
-void ApplyCalendarColorRanges(IDWriteTextLayout* layout, PCWSTR formattedText) {
-    if (!layout || !formattedText || wcscmp(formattedText, GetCalendarFormatted()) != 0) {
+// Apply calendar color ranges to `layout`.
+// `calendarLen` is the number of wide characters in the calendar portion of
+// the text (i.e. wcslen(GetCalendarFormatted())).  Ranges whose start offsets
+// fall inside [0, calendarLen) are always valid because the calendar block is
+// always at the beginning of the dashboard string.
+void ApplyCalendarColorRanges(IDWriteTextLayout* layout, UINT32 calendarLen) {
+    if (!layout || calendarLen == 0) {
         return;
     }
 
@@ -1880,15 +2072,23 @@ void RenderOverlay() {
     GetLocalTime(&g_formatTime);
     g_formatIndex++;
 
-    // Format both lines.
+    // Reload todo from disk if the file has changed (cheap FILETIME check).
+    ReloadTodoIfNeeded();
+
+    // Build the combined dashboard text (calendar + todo).
     bool topLineIsCalendar = true;
+
+    std::wstring dashboardStr = GetDashboardFormatted();
+    // Remember the calendar-only length so color ranges stay correct.
+    PCWSTR calOnly = GetCalendarFormatted();
+    UINT32 calendarLen = calOnly ? static_cast<UINT32>(wcslen(calOnly)) : 0;
 
     WCHAR formattedTopText[8192] = {};
     bool truncated = false;
     StringCopyTruncated(
         formattedTopText,
         ARRAYSIZE(formattedTopText),
-        GetCalendarFormatted(),
+        dashboardStr.c_str(),
         &truncated
     );
 
@@ -1924,7 +2124,7 @@ void RenderOverlay() {
                     g_topLineTextFormat.Get(), (FLOAT)width, (FLOAT)height,
                     &topLayout);
                 if (topLayout) {
-                    ApplyCalendarColorRanges(topLayout.Get(), formattedTopText);
+                    ApplyCalendarColorRanges(topLayout.Get(), calendarLen);
                     if (topLineIsCalendar) {
                         topLayout->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
                     }
@@ -2117,6 +2317,73 @@ void HandleDisplayChange() {
 // Forward declarations.
 void CreateOverlayWindow();
 void ApplySettingsChanged();
+void StopTodoFileWatcher();
+
+// Thread-pool callback: fires when any file in the todo directory changes.
+// Called from a non-overlay thread, so we post a message instead of rendering
+// directly.  We also re-arm the notification so subsequent saves keep working.
+static void CALLBACK TodoFileChangeCallback(PVOID /*lpParameter*/,
+                                             BOOLEAN /*TimerOrWaitFired*/) {
+    // Re-arm before posting so we never miss a second rapid save.
+    if (g_todoChangeHandle != INVALID_HANDLE_VALUE) {
+        FindNextChangeNotification(g_todoChangeHandle);
+    }
+    if (!g_unloading && g_overlayWnd) {
+        PostMessage(g_overlayWnd, WM_APP_TODO_CHANGED, 0, 0);
+    }
+}
+
+// Starts watching the directory that contains todo.txt.  Replaces any
+// previously active watcher.
+void StartTodoFileWatcher() {
+    StopTodoFileWatcher();
+
+    std::wstring path = GetTodoFilePath();
+    // Derive the parent directory from the full path.
+    std::wstring dir = path;
+    size_t sep = dir.rfind(L'\\');
+    if (sep != std::wstring::npos) {
+        dir = dir.substr(0, sep);
+    } else {
+        WCHAR cwd[MAX_PATH] = {};
+        GetCurrentDirectoryW(MAX_PATH, cwd);
+        dir = cwd;
+    }
+
+    g_todoChangeHandle = FindFirstChangeNotification(
+        dir.c_str(),
+        FALSE,                          // don't watch subdirectories
+        FILE_NOTIFY_CHANGE_LAST_WRITE); // fires on Ctrl+S
+
+    if (g_todoChangeHandle == INVALID_HANDLE_VALUE) {
+        Wh_Log(L"FindFirstChangeNotification failed: %u", GetLastError());
+        return;
+    }
+
+    if (!RegisterWaitForSingleObject(
+            &g_todoWaitHandle,
+            g_todoChangeHandle,
+            TodoFileChangeCallback,
+            nullptr,
+            INFINITE,
+            WT_EXECUTEDEFAULT)) {
+        Wh_Log(L"RegisterWaitForSingleObject failed: %u", GetLastError());
+        FindCloseChangeNotification(g_todoChangeHandle);
+        g_todoChangeHandle = INVALID_HANDLE_VALUE;
+    }
+}
+
+// Stops the watcher and releases its handles.
+void StopTodoFileWatcher() {
+    if (g_todoWaitHandle) {
+        UnregisterWait(g_todoWaitHandle);
+        g_todoWaitHandle = nullptr;
+    }
+    if (g_todoChangeHandle != INVALID_HANDLE_VALUE) {
+        FindCloseChangeNotification(g_todoChangeHandle);
+        g_todoChangeHandle = INVALID_HANDLE_VALUE;
+    }
+}
 
 LRESULT CALLBACK OverlayWndProc(HWND hWnd,
                                 UINT uMsg,
@@ -2131,6 +2398,16 @@ LRESULT CALLBACK OverlayWndProc(HWND hWnd,
             }
             break;
 
+        case WM_APP_TODO_CHANGED:
+            // Fired by the file-system watcher (via PostMessage from the
+            // thread-pool callback) whenever a write in the todo directory
+            // is detected.  We check the actual FILETIME so that unrelated
+            // files in the same directory don't trigger a pointless render.
+            if (!g_unloading && ReloadTodoIfNeeded()) {
+                RenderOverlay();
+            }
+            return 0;
+
         case WM_WINDOWPOSCHANGED: {
             const WINDOWPOS* wp = (const WINDOWPOS*)lParam;
             if (!(wp->flags & SWP_NOSIZE) && !g_unloading) {
@@ -2143,6 +2420,7 @@ LRESULT CALLBACK OverlayWndProc(HWND hWnd,
 
         case WM_DESTROY:
             Wh_Log(L"Overlay WM_DESTROY");
+            StopTodoFileWatcher();
             ReleaseSwapChainResources();
             g_overlayWnd = nullptr;
             // Schedule recreation if not unloading.
@@ -2306,6 +2584,7 @@ void CreateOverlayWindow() {
     if (CreateSwapChainResources(width, height)) {
         RenderOverlay();
         ScheduleNextUpdate();
+        StartTodoFileWatcher();  // Event-driven: notified the instant file is saved.
     }
 }
 
@@ -2674,6 +2953,10 @@ void Wh_ModUninit() {
     Wh_Log(L">");
 
     g_unloading = true;
+
+    // Stop file watcher before the overlay window is destroyed so the
+    // thread-pool callback cannot fire after cleanup begins.
+    StopTodoFileWatcher();
 
     // Destroy windows from their owning thread.
     if (g_overlayWnd) {
