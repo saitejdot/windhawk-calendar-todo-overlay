@@ -1,6 +1,6 @@
 # Windhawk Calendar & Todo Live Overlay
 
-A custom [Windhawk](https://windhawk.net/) mod that renders a live calendar overlay on the Windows desktop, extended with an integrated todo list that updates automatically when `todo.txt` changes on disk.
+> **Custom Windhawk mod** that renders a live calendar overlay on the Windows desktop, with an integrated todo list that updates automatically when `todo.txt` changes on disk.
 
 The mod does not open a normal application window and does not appear in the taskbar. It runs as a transparent Direct2D/Direct3D layer over the desktop wallpaper.
 
@@ -12,6 +12,14 @@ The mod does not open a normal application window and does not appear in the tas
 - Configurable position, colors, font, and update interval via Windhawk's settings UI.
 - Fully Direct3D 11 / Direct2D based, no GDI flicker.
 
+## Tech Stack
+
+`C++` · `Win32` · `Direct3D 11` · `Direct2D` · `Windows API` · `TypeScript` (deploy pipeline) · `GitHub Actions`
+
+## Preview
+
+_Add a screenshot or short GIF of the overlay running on the desktop. Recommended filename: `docs/preview.png`._
+
 ## Files
 
 | Path | Purpose |
@@ -19,6 +27,8 @@ The mod does not open a normal application window and does not appear in the tas
 | `mods/calendar-live-overlay.wh.cpp` | The full Windhawk mod source. Compile with the Windhawk compiler or load directly through the Windhawk app. |
 | `scripts/compile_mod.py` | Helper to compile a `.wh.cpp` mod locally. |
 | `scripts/archive_mod_images.py` | Helper used by the original Windhawk pipeline to archive mod screenshots. |
+| `deploy.ts` / `modSourceUtils.ts` | TypeScript deploy pipeline. |
+| `.github/workflows/` | CI for PR validation and mod compatibility checks. |
 
 ## Installation
 
@@ -67,6 +77,17 @@ npm run deploy
 
 See `deploy.ts` for the entry point and `modSourceUtils.ts` for shared helpers.
 
+## Roadmap
+
+- [ ] Click-through on transparent regions so the overlay doesn't intercept mouse events
+- [ ] Configurable todo file path through the Windhawk settings UI
+- [ ] Hotkey to toggle visibility
+- [ ] Optional weather panel alongside the calendar
+
+## Contributing
+
+Issues and pull requests are welcome. For larger changes, please open an issue first to discuss what you'd like to change.
+
 ## License
 
 The original Windhawk mod code in `mods/calendar-live-overlay.wh.cpp` is derived from the
@@ -74,7 +95,9 @@ upstream [ramensoftware/windhawk-mods](https://github.com/ramensoftware/windhawk
 [MIT License](https://opensource.org/licenses/MIT). The todo-list extension in this repository is
 provided under the same MIT terms unless otherwise noted in the file headers.
 
+See [LICENSE](./LICENSE) for the full text.
+
 ## Credits
 
 - Windhawk itself and the original calendar-live-overlay mod: [ramensoftware](https://github.com/ramensoftware)
-- Todo-list overlay extension: [@saitejdot](https://github.com/saitejdot)
+- Todo-list overlay extension and project maintenance: [@saitejdot](https://github.com/saitejdot)
