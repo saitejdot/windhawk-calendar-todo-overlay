@@ -1,31 +1,80 @@
-# Windhawk Mods
+# Windhawk Calendar & Todo Live Overlay
 
-The official collection of Windhawk mods. The mods can be viewed on the [online mods catalog](https://windhawk.net/mods), and can be viewed and installed with [Windhawk](https://windhawk.net/).
+A custom [Windhawk](https://windhawk.net/) mod that renders a live calendar overlay on the Windows desktop, extended with an integrated todo list that updates automatically when `todo.txt` changes on disk.
 
-## Discussing Mods
+The mod does not open a normal application window and does not appear in the taskbar. It runs as a transparent Direct2D/Direct3D layer over the desktop wallpaper.
 
-You're welcome to participate in [GitHub Discussions](https://github.com/ramensoftware/windhawk-mods/discussions) or join [the Discord channel](https://discord.com/servers/windhawk-923944342991818753) for a live discussion.
+## Features
 
-## Creating a New Mod
+- **Live calendar overlay** rendered directly on the desktop, with the current month grid and weekday headers.
+- **Todo list panel** cached from `todo.txt`, rebuilt only when the file's modification time changes.
+- **File-system watcher** for `todo.txt` so edits are picked up without restarting the mod.
+- Configurable position, colors, font, and update interval via Windhawk's settings UI.
+- Fully Direct3D 11 / Direct2D based, no GDI flicker.
 
-Please refer to the corresponding wiki page: [Creating a New Mod](https://github.com/ramensoftware/windhawk/wiki/creating-a-new-mod).
+## Files
 
-## Submitting a New Mod
+| Path | Purpose |
+| --- | --- |
+| `mods/calendar-live-overlay.wh.cpp` | The full Windhawk mod source. Compile with the Windhawk compiler or load directly through the Windhawk app. |
+| `scripts/compile_mod.py` | Helper to compile a `.wh.cpp` mod locally. |
+| `scripts/archive_mod_images.py` | Helper used by the original Windhawk pipeline to archive mod screenshots. |
 
-Submit a new mod by creating a pull request in this repository. The pull request must consist of a single file, `mods/<mod-id>.wh.cpp`, where `<mod-id>` is the mod id as specified in the mod file.
+## Installation
 
-The mod's `github` metadata value must be specified, and must match the pull request author's GitHub profile.
+1. Install [Windhawk](https://windhawk.net/).
+2. Open Windhawk's **Mods** section, then **Advanced → Load a custom mod from file** and select `mods/calendar-live-overlay.wh.cpp`.
 
-If the mod's `twitter` metadata value is specified, the mod author must be the owner of the Twitter profile and must be able to verify it.
+## Configuration
 
-Mods which don't specify a license are submitted under [the MIT license](https://opensource.org/licenses/MIT). It's the author's responsibility to specify the appropriate license for third-party code.
+Open the mod's settings in Windhawk to configure:
 
-## Submitting a Mod Update
+- Calendar font, size, and color
+- Todo list font, size, color, and background
+- Position and padding of the overlay
+- Path to `todo.txt` (defaults to a file under `%USERPROFILE%`)
 
-Submit a mod update by creating a pull request in this repository. The pull request must consist of changes to a single file, `mods/<mod-id>.wh.cpp`, where `<mod-id>` is the mod id.
+## Project Structure
 
-The mod's `version` metadata value must be changed to a newer version.
+```
+.
+├── mods/
+│   └── calendar-live-overlay.wh.cpp   # The mod
+├── scripts/
+│   ├── compile_mod.py
+│   └── archive_mod_images.py
+├── public/                             # Static assets for the docs site
+├── changelog_override/                 # Manual changelog entries
+├── .github/
+│   ├── workflows/                      # CI: PR validation, mod compatibility
+│   ├── ISSUE_TEMPLATE/
+│   └── pull_request_template.md
+├── deploy.ts                           # TypeScript deploy pipeline
+├── modSourceUtils.ts
+├── tsconfig.json
+├── package.json
+└── package-lock.json
+```
 
-The mod's `github` metadata value must match the pull request author's GitHub profile. This means that you can only submit an update for a mod that you originally submitted. If you'd like to update a mod that you didn't submit, you can either submit the changes to the mod author, or submit a new mod instead.
+## Development
 
-The commit message should include information about the new version. The information will be shown in the mod's changelog.
+The deployment pipeline is a small TypeScript app. To run it locally:
+
+```sh
+npm install
+npm run deploy
+```
+
+See `deploy.ts` for the entry point and `modSourceUtils.ts` for shared helpers.
+
+## License
+
+The original Windhawk mod code in `mods/calendar-live-overlay.wh.cpp` is derived from the
+upstream [ramensoftware/windhawk-mods](https://github.com/ramensoftware/windhawk-mods) project and is licensed under the
+[MIT License](https://opensource.org/licenses/MIT). The todo-list extension in this repository is
+provided under the same MIT terms unless otherwise noted in the file headers.
+
+## Credits
+
+- Windhawk itself and the original calendar-live-overlay mod: [ramensoftware](https://github.com/ramensoftware)
+- Todo-list overlay extension: [@saitejdot](https://github.com/saitejdot)
