@@ -103,3 +103,5 @@ See [LICENSE](./LICENSE) for the full text.
 
 - Windhawk itself and the original calendar-live-overlay mod: [ramensoftware](https://github.com/ramensoftware)
 - Todo-list overlay extension and project maintenance: [@saitejdot](https://github.com/saitejdot)
+
+- //Hope this will help :)
